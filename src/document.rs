@@ -11,6 +11,10 @@ pub struct Version {
     pub revision: u64,
     /// Positive authority epoch.
     pub epoch: u64,
+    /// Signed freshness stamp (for example the owner's `issued_at`); 0 when the
+    /// document has none. A same-revision successor is accepted only when this
+    /// strictly increases and [`Document::same_but_fresh`] holds.
+    pub fresh: u64,
 }
 
 /// Typed public document semantics implemented by the publication owner.
@@ -21,6 +25,11 @@ pub trait Document: DeserializeOwned + PartialEq {
     const KIND: csgn::Kind;
     /// Validate owner semantics and return authenticated publication floors.
     fn version(&self, issuer: &str) -> Result<Version>;
+    /// True when `successor` equals `self` in every field except the freshness
+    /// stamp. The default is false: only a document that signs a stamp may opt in.
+    fn same_but_fresh(&self, _successor: &Self) -> bool {
+        false
+    }
 }
 
 struct Current<T> {
@@ -80,7 +89,11 @@ impl<T: Document> Cache<T> {
             {
                 return Err(Error::Rollback);
             }
-            if version == old.version && value != old.value {
+            let same_revision =
+                version.revision == old.version.revision && version.epoch == old.version.epoch;
+            let fresh_resign =
+                version.fresh > old.version.fresh && old.value.same_but_fresh(&value);
+            if same_revision && value != old.value && !fresh_resign {
                 return Err(Error::Equivocation);
             }
         }

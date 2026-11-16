@@ -18,6 +18,7 @@ impl Document for Status {
         Ok(Version {
             revision: self.revision,
             epoch: self.epoch,
+            fresh: 0,
         })
     }
 }
@@ -284,4 +285,125 @@ fn same_revision_epoch_bump_is_forward_progress_with_issuance_floor() {
         Err(Error::Rollback)
     );
     assert_eq!(cache.current(200).unwrap().as_ref(), v12);
+}
+
+/// A document that carries a signed freshness stamp, like cgbl's Status v3.
+#[derive(Deserialize, Serialize, PartialEq, Clone)]
+struct Stamped {
+    scope: String,
+    revision: u64,
+    epoch: u64,
+    issued_at: u64,
+    key: u8,
+}
+impl Document for Stamped {
+    const KIND: Kind = Kind::SettingsSnapshot;
+    fn version(&self, issuer: &str) -> cbcn::Result<Version> {
+        if self.scope != issuer {
+            return Err(Error::Incoherent);
+        }
+        Ok(Version {
+            revision: self.revision,
+            epoch: self.epoch,
+            fresh: self.issued_at,
+        })
+    }
+    fn same_but_fresh(&self, successor: &Self) -> bool {
+        self.scope == successor.scope
+            && self.revision == successor.revision
+            && self.epoch == successor.epoch
+            && self.key == successor.key
+    }
+}
+fn stamped(s: &mut Signer, revision: u64, issued_at: u64, key: u8) -> Vec<u8> {
+    let value = Stamped {
+        scope: s.key_ring().issuer().into(),
+        revision,
+        epoch: 1,
+        issued_at,
+        key,
+    };
+    s.sign(
+        Kind::SettingsSnapshot,
+        &serde_json::to_vec(&value).unwrap(),
+        issued_at,
+        900,
+    )
+    .unwrap()
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_same_revision_successor_needs_a_strictly_higher_stamp_and_only_the_stamp_may_differ() {
+    let mut s = signer("global");
+    let mut cache = Cache::<Stamped>::default();
+    let first = stamped(&mut s, 1, 100, 1);
+    cache.install(s.key_ring(), first, 200).unwrap();
+    // A fresh re-sign (stamp strictly higher, nothing else changed) is accepted
+    // and replaces the cached bytes.
+    let fresh = stamped(&mut s, 1, 150, 1);
+    assert_eq!(
+        cache
+            .install(s.key_ring(), fresh.clone(), 200)
+            .unwrap()
+            .as_ref(),
+        fresh
+    );
+    assert_eq!(cache.current(200).unwrap().as_ref(), fresh);
+    // The same stamp with another payload field is equivocation.
+    let mut other = signer("global");
+    let same_stamp = stamped(&mut other, 1, 150, 2);
+    assert_eq!(
+        cache.install(s.key_ring(), same_stamp, 200),
+        Err(Error::Equivocation)
+    );
+    // A higher stamp that also changes another field stays equivocation.
+    let changed = stamped(&mut s, 1, 160, 2);
+    assert_eq!(
+        cache.install(s.key_ring(), changed, 200),
+        Err(Error::Equivocation)
+    );
+    // A lower stamp (with a signed issuance that does not regress) is not a
+    // fresh re-sign: the stamp rule refuses it.
+    let lie = {
+        let value = Stamped {
+            scope: "global".into(),
+            revision: 1,
+            epoch: 1,
+            issued_at: 120,
+            key: 1,
+        };
+        s.sign(
+            Kind::SettingsSnapshot,
+            &serde_json::to_vec(&value).unwrap(),
+            170,
+            900,
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        cache.install(s.key_ring(), lie, 200),
+        Err(Error::Equivocation)
+    );
+    // A lower revision after a higher one is refused as a rollback.
+    let higher = stamped(&mut s, 2, 180, 1);
+    cache.install(s.key_ring(), higher, 200).unwrap();
+    let mut hist = signer("global");
+    let lower = stamped(&mut hist, 1, 190, 1);
+    assert_eq!(
+        cache.install(s.key_ring(), lower, 200),
+        Err(Error::Rollback)
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_document_without_a_stamp_rule_never_reports_a_fresh_resign() {
+    let status = || Status {
+        scope: "g".into(),
+        revision: 1,
+        epoch: 1,
+        public_key: vec![],
+    };
+    assert!(!status().same_but_fresh(&status()));
 }
