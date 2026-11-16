@@ -83,14 +83,16 @@ impl<T: Document> Cache<T> {
             if old.issuer != ring.issuer() {
                 return Err(Error::Incoherent);
             }
+            let same_revision =
+                version.revision == old.version.revision && version.epoch == old.version.epoch;
+            // An older stamp at the same revision is a stale copy (mirror, restore), not a conflict.
             if version.revision < old.version.revision
                 || version.epoch < old.version.epoch
                 || signed.issued_at() < old.issued
+                || (same_revision && version.fresh < old.version.fresh)
             {
                 return Err(Error::Rollback);
             }
-            let same_revision =
-                version.revision == old.version.revision && version.epoch == old.version.epoch;
             let fresh_resign =
                 version.fresh > old.version.fresh && old.value.same_but_fresh(&value);
             if same_revision && value != old.value && !fresh_resign {

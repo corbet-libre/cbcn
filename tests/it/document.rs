@@ -363,8 +363,8 @@ fn a_same_revision_successor_needs_a_strictly_higher_stamp_and_only_the_stamp_ma
         cache.install(s.key_ring(), changed, 200),
         Err(Error::Equivocation)
     );
-    // A lower stamp (with a signed issuance that does not regress) is not a
-    // fresh re-sign: the stamp rule refuses it.
+    // A lower stamp at the same revision (signed issuance not regressing) is a stale copy of
+    // an older statement: a rollback, never an equivocation alarm.
     let lie = {
         let value = Stamped {
             scope: "global".into(),
@@ -383,7 +383,7 @@ fn a_same_revision_successor_needs_a_strictly_higher_stamp_and_only_the_stamp_ma
     };
     assert_eq!(
         cache.install(s.key_ring(), lie, 200),
-        Err(Error::Equivocation)
+        Err(Error::Rollback)
     );
     // A lower revision after a higher one is refused as a rollback.
     let higher = stamped(&mut s, 2, 180, 1);
