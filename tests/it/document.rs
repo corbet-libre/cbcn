@@ -381,10 +381,7 @@ fn a_same_revision_successor_needs_a_strictly_higher_stamp_and_only_the_stamp_ma
         )
         .unwrap()
     };
-    assert_eq!(
-        cache.install(s.key_ring(), lie, 200),
-        Err(Error::Rollback)
-    );
+    assert_eq!(cache.install(s.key_ring(), lie, 200), Err(Error::Rollback));
     // A lower revision after a higher one is refused as a rollback.
     let higher = stamped(&mut s, 2, 180, 1);
     cache.install(s.key_ring(), higher, 200).unwrap();
